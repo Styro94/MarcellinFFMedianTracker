@@ -2,25 +2,18 @@ name: Update Median Tracker
 
 on:
   schedule:
-    # GitHub throttles frequent cron schedules (a "*/5" schedule was only
-    # firing every 3-4 hours on game days). So instead of triggering a run
-    # every 5 minutes, we trigger ONE long run and let it loop internally,
+    # GitHub throttles frequent cron schedules, so instead of triggering a
+    # run every 5 minutes we trigger a long run that loops internally,
     # updating the page every 5 minutes for up to ~5.5 hours.
-    # Hourly triggers keep a loop going all day; the "concurrency" setting
-    # below makes sure only one runs at a time (extras wait in line).
+    # Hourly triggers keep a loop going all day. Each new trigger replaces
+    # the previous run (see "concurrency" below), which also recovers from
+    # any run that got stuck.
     # Cron times are UTC. Pacific is 7-8 hours behind, so Monday Night
     # Football (evening Monday Pacific) falls on Tuesday UTC.
     - cron: "17 * * * 0"        # all day Sunday UTC
     - cron: "17 * * * 1"        # all day Monday UTC
     - cron: "17 0-13 * * 2"     # Tuesday UTC morning (Monday night games, Pacific)
     - cron: "17 16 * * 3"       # Wednesday: one refresh to show the new week
-
-    # THANKSGIVING 2026 (Thursday Nov 26). These two entries only match
-    # that specific date, so they do nothing on any other day.
-    # 14:17 UTC Thursday = 6:17am Pacific; the last trigger is 06:17 UTC
-    # Friday = 10:17pm Pacific, after the night game wraps up.
-    - cron: "17 14-23 26 11 *"
-    - cron: "17 0-6 27 11 *"
 
   workflow_dispatch: {}   # manual "Run workflow" button (starts a loop too)
 
@@ -29,7 +22,7 @@ permissions:
 
 concurrency:
   group: median-tracker
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   update:
@@ -67,19 +60,16 @@ jobs:
 
           FAILED=0
           for i in $(seq 1 $ITERATIONS); do
-            python update_median.py || FAILED=1
+            # "timeout" kills any step that hangs, so one stuck request to
+            # ESPN or GitHub can't freeze the whole loop.
+            timeout 120 python update_median.py || FAILED=1
             git add index.html
             git diff --quiet --cached || git commit -m "Update median tracker"
-            git pull --rebase -q origin main || { echo "pull failed, continuing"; git rebase --abort 2>/dev/null || true; }
-            git push -q origin HEAD:main || FAILED=1
+            timeout 60 git pull --rebase -q origin main || { echo "pull failed, continuing"; git rebase --abort 2>/dev/null || true; }
+            timeout 60 git push -q origin HEAD:main || FAILED=1
 
             # Stop looping once Tuesday afternoon UTC arrives (games are over)
             if [ "$(date -u +%u)" = "2" ] && [ "$(date -u +%H)" -ge 14 ]; then
-              break
-            fi
-
-            # Stop looping Friday 07:00 UTC (11pm Pacific) - Thanksgiving night is over
-            if [ "$(date -u +%u)" = "5" ] && [ "$(date -u +%H)" -ge 7 ]; then
               break
             fi
 
